@@ -11,7 +11,7 @@ const PORT = +process.env.PORT || 3000;
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || "";
 const SALES_PASSWORD = process.env.SALES_PASSWORD || "";
 const SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString("hex");
-const SESSION_HOURS = 12;
+const SESSION_HOURS = 30 * 24; // 30-day sign-in, same as the other Railway apps
 const PUB = path.join(__dirname, "public");
 const JSPDF = require.resolve("jspdf/dist/jspdf.umd.min.js");
 
@@ -92,9 +92,13 @@ let UCACHE = { at: 0, list: [] };
 const usersCached = async () => { if (Date.now() - UCACHE.at > 30e3) UCACHE = { at: Date.now(), list: await store.users() }; return UCACHE.list; };
 const bustUsers = () => { UCACHE.at = 0; };
 
-// ---------- naive rate limit for sign-in
+// ---------- sign-in throttle: 5 wrong attempts from one address pause sign-in there for 1 minute
 const tries = new Map();
-const limited = ip => { const now = Date.now(), t = (tries.get(ip) || []).filter(x => now - x < 10 * 60e3); t.push(now); tries.set(ip, t); return t.length > 10; };
+const limited = ip => { const f = tries.get(ip); return !!(f && f.until > Date.now()); };
+const failed = ip => { const f = tries.get(ip) || { n: 0, until: 0 }; if (++f.n >= 5) { f.n = 0; f.until = Date.now() + 60e3; } tries.set(ip, f); };
+setInterval(() => { const t = Date.now(); for (const [k, f] of tries) if (f.until < t && !f.n) tries.delete(k); }, 15 * 60e3).unref();
+// password version: a session for a personal sign-in stops working when that person's password is reset
+const pwv = h => crypto.createHmac("sha256", SECRET).update("pwv:" + h).digest("base64url").slice(0, 12);
 
 // ---------- helpers
 const send = (res, code, body, headers = {}) => {
@@ -148,27 +152,28 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === "/health") return send(res, 200, { ok: true });
 
     // team password gate (optional)
-    if (url.pathname === "/logout") return send(res, 303, "", { Location: "/", "Set-Cookie": "vs=; Path=/; Max-Age=0" });
+    if (url.pathname === "/logout") return send(res, 303, "", { Location: "/", "Set-Cookie": "vs=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax" });
     if (url.pathname === "/login" && req.method === "POST") {
-      if (limited(ip)) return send(res, 429, LOGIN_PAGE("Too many tries. Wait a few minutes."));
+      if (limited(ip)) return send(res, 429, LOGIN_PAGE("Too many tries. Wait a minute and try again."));
       let raw = ""; for await (const c of req) { raw += c; if (raw.length > 2000) break; }
       const form = new URLSearchParams(raw), pw = tidy(form.get("password")), un = tidy(form.get("username")).toLowerCase();
       const users = await usersCached(), live = users.filter(u => u.active);
       if (un) {
         const u = live.find(x => x.username === un);
-        if (u && checkPw(pw, u.hash)) return send(res, 303, "", { Location: "/", "Set-Cookie": makeCookie({ role: "sales", name: u.name, uid: u.id, exp: Date.now() + SESSION_HOURS * 3600e3 }, isSecure(req)) });
+        if (u && checkPw(pw, u.hash)) return send(res, 303, "", { Location: "/", "Set-Cookie": makeCookie({ role: "sales", name: u.name, uid: u.id, pv: pwv(u.hash), exp: Date.now() + SESSION_HOURS * 3600e3 }, isSecure(req)) });
         if (un === "admin" && ADMIN_PASSWORD && same(pw, tidy(ADMIN_PASSWORD))) return send(res, 303, "", { Location: "/", "Set-Cookie": makeCookie({ role: "admin", name: "Admin", exp: Date.now() + SESSION_HOURS * 3600e3 }, isSecure(req)) });
-        return send(res, 401, LOGIN_PAGE("That username and password didn't match. Passwords are case-sensitive.", true));
+        failed(ip); return send(res, 401, LOGIN_PAGE("That username and password didn't match. Passwords are case-sensitive.", true));
       }
       // shared team password only works until the first personal sign-in is created
       const role = !live.length && SALES_PASSWORD && same(pw, tidy(SALES_PASSWORD)) ? "sales" : ADMIN_PASSWORD && same(pw, tidy(ADMIN_PASSWORD)) ? "admin" : null;
       if (role) return send(res, 303, "", { Location: "/", "Set-Cookie": makeCookie({ role, name: role === "admin" ? "Admin" : "", exp: Date.now() + SESSION_HOURS * 3600e3 }, isSecure(req)) });
+      failed(ip);
       if (live.length) return send(res, 401, LOGIN_PAGE("Sign in with your own username and password.", true));
       console.warn(`Team sign-in failed (typed ${pw.length} characters, expected ${tidy(SALES_PASSWORD).length})`);
       return send(res, 401, LOGIN_PAGE("That password didn't work. Passwords are case-sensitive."));
     }
     // a deactivated user's session stops working
-    if (sess && sess.uid) { const u = (await usersCached()).find(x => x.id === sess.uid); if (!u || !u.active) return send(res, url.pathname.startsWith("/api/") ? 401 : 303, url.pathname.startsWith("/api/") ? { error: "sign in" } : "", { Location: "/", "Set-Cookie": "vs=; Path=/; Max-Age=0" }); }
+    if (sess && sess.uid) { const u = (await usersCached()).find(x => x.id === sess.uid); if (!u || !u.active || sess.pv !== pwv(u.hash)) return send(res, url.pathname.startsWith("/api/") ? 401 : 303, url.pathname.startsWith("/api/") ? { error: "sign in" } : "", { Location: "/", "Set-Cookie": "vs=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax" }); }
     if (!SALES_PASSWORD) return send(res, 503, url.pathname.startsWith("/api/") ? { error: "not configured" } : "<!DOCTYPE html><title>Not set up</title><p style='font:16px system-ui;padding:40px'>The calculator is locked until the SALES_PASSWORD variable is set in Railway.</p>");
     if (!salesOk) {
       if (url.pathname.startsWith("/api/")) return send(res, 401, { error: "sign in" });
@@ -202,7 +207,7 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === "/api/login" && req.method === "POST") {
       if (limited(ip)) return send(res, 429, { error: "too many tries" });
       const b = await body(req);
-      if (!ADMIN_PASSWORD || !same(tidy(b.password), tidy(ADMIN_PASSWORD))) return send(res, 401, { error: "wrong password" });
+      if (!ADMIN_PASSWORD || !same(tidy(b.password), tidy(ADMIN_PASSWORD))) { failed(ip); return send(res, 401, { error: "wrong password" }); }
       const s = { role: "admin", name: clean(b.name, 60) || "Admin", exp: Date.now() + SESSION_HOURS * 3600e3 };
       return send(res, 200, { role: s.role, name: s.name }, { "Set-Cookie": makeCookie(s, isSecure(req)) });
     }
