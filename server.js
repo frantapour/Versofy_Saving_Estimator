@@ -1,6 +1,6 @@
 // Versofy savings calculator: static page + small JSON API for admin settings.
 // Env: PORT, DATABASE_URL (Postgres; without it settings go to ./data/settings.json),
-//      ADMIN_PASSWORD (required to sign in as admin), SESSION_SECRET (keeps sign-ins across restarts),
+//      ADMIN_PASSWORD (required to sign in as admin), ADMIN_USERNAME (admin username, default "admin"), SESSION_SECRET (keeps sign-ins across restarts),
 //      SALES_PASSWORD (required: the team password that opens the calculator).
 const http = require("http");
 const fs = require("fs");
@@ -9,6 +9,7 @@ const crypto = require("crypto");
 
 const PORT = +process.env.PORT || 3000;
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || "";
+const ADMIN_USERNAME = (process.env.ADMIN_USERNAME || "admin").trim().toLowerCase(); // username for the built-in admin sign-in
 const SALES_PASSWORD = process.env.SALES_PASSWORD || "";
 const SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString("hex");
 const SESSION_HOURS = 30 * 24; // 30-day sign-in, same as the other Railway apps
@@ -164,7 +165,7 @@ const server = http.createServer(async (req, res) => {
       if (un) {
         const u = live.find(x => x.username === un);
         if (u && checkPw(pw, u.hash)) return send(res, 303, "", { Location: "/", "Set-Cookie": makeCookie({ role: "sales", name: u.name, uid: u.id, pv: pwv(u.hash), exp: Date.now() + SESSION_HOURS * 3600e3 }, isSecure(req)) });
-        if (un === "admin" && ADMIN_PASSWORD && same(pw, tidy(ADMIN_PASSWORD))) return send(res, 303, "", { Location: "/", "Set-Cookie": makeCookie({ role: "admin", name: "Admin", exp: Date.now() + SESSION_HOURS * 3600e3 }, isSecure(req)) });
+        if (un === ADMIN_USERNAME && ADMIN_PASSWORD && same(pw, tidy(ADMIN_PASSWORD))) return send(res, 303, "", { Location: "/", "Set-Cookie": makeCookie({ role: "admin", name: "Admin", exp: Date.now() + SESSION_HOURS * 3600e3 }, isSecure(req)) });
         failed(ip); return send(res, 401, LOGIN_PAGE("That username and password didn't match. Passwords are case-sensitive.", true));
       }
       // shared team password only works until the first personal sign-in is created
@@ -233,7 +234,7 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === "/api/users" && req.method === "POST") {
       const origin = req.headers.origin; if (origin && new URL(origin).host !== req.headers.host) return send(res, 403, { error: "bad origin" });
       const b = await body(req), username = tidy(b.username).toLowerCase(), name = clean(b.name, 60).trim(), pw = String(b.password || "");
-      if (!/^[a-z0-9._-]{3,30}$/.test(username) || username === "admin") return send(res, 400, { error: "Username: 3 to 30 letters, numbers, dots or dashes." });
+      if (!/^[a-z0-9._-]{3,30}$/.test(username) || username === "admin" || username === ADMIN_USERNAME) return send(res, 400, { error: "Username: 3 to 30 letters, numbers, dots or dashes." });
       if (!name) return send(res, 400, { error: "Give the person's name." });
       if (pw.length < 10) return send(res, 400, { error: "Password must be at least 10 characters." });
       try { await store.addUser({ username, name, hash: hashPw(pw) }); } catch (e) { if (e.code === "23505") return send(res, 409, { error: "That username is taken." }); throw e; }
