@@ -14,6 +14,7 @@ Every quote reads the latest saved settings. The page checks for changes every m
 3. Open the calculator service's **Variables** tab and add these variables:
    - `DATABASE_URL` = `${{Postgres.DATABASE_URL}}` (a reference to the database)
    - `ADMIN_PASSWORD`: the password admins use to edit prices and tariffs
+   - `ADMIN_USERNAME` (optional): the admin username on the sign-in page, default `admin`
    - `SESSION_SECRET`: any long random string, so sign-ins survive redeploys
    - `SALES_PASSWORD`: the team password everyone types to open the calculator. Without it, the app stays locked.
 4. Under **Settings → Networking**, choose **Generate domain**, or add your own domain.
