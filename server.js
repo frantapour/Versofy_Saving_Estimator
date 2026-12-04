@@ -124,7 +124,7 @@ function validConfig(c) {
   return c.products.every(p => p && typeof p.n === "string" && +p.fee > 0 && +p.kwp > 0);
 }
 
-const LOGIN_PAGE = (msg, personal) => `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Versofy savings calculator</title>
+const LOGIN_PAGE = (msg, personal) => `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Versofy savings calculator</title><link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="alternate icon" href="/favicon.ico" type="image/png"><link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,800&family=Open+Sans:wght@400;600;700&display=swap" rel="stylesheet">
 <style>
 *{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;background:#193f2e radial-gradient(ellipse at 80% -10%,#2b5c47 0,transparent 60%);font:16px/1.5 "Open Sans",system-ui,sans-serif;color:#121442}
@@ -150,6 +150,9 @@ const server = http.createServer(async (req, res) => {
     const salesOk = !!SALES_PASSWORD && sess && (sess.role === "sales" || sess.role === "admin");
 
     if (url.pathname === "/health") return send(res, 200, { ok: true });
+    // browser tab icon (served before sign-in so the sign-in page shows it too)
+    const icon = { "/favicon.svg": ["favicon.svg", "image/svg+xml"], "/favicon.ico": ["favicon-32.png", "image/png"], "/apple-touch-icon.png": ["apple-touch-icon.png", "image/png"] }[url.pathname];
+    if (icon) { res.writeHead(200, { "Content-Type": icon[1], "Cache-Control": "public, max-age=86400", "X-Content-Type-Options": "nosniff" }); return fs.createReadStream(path.join(PUB, "icons", icon[0])).pipe(res); }
 
     // team password gate (optional)
     if (url.pathname === "/logout") return send(res, 303, "", { Location: "/", "Set-Cookie": "vs=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax" });
